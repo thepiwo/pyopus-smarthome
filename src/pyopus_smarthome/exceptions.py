@@ -6,6 +6,10 @@ class OpusConnectionError(OpusError):
     """Cannot connect to gateway."""
 
 
+class OpusCorruptResponseError(OpusConnectionError):
+    """Response body arrived truncated or with bytes that do not decode."""
+
+
 class OpusAuthError(OpusError):
     """Authentication failed."""
 

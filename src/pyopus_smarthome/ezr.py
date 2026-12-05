@@ -12,13 +12,14 @@ the controller drives that zone's actuators at a fixed duty cycle
 """
 from __future__ import annotations
 
+import asyncio
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from xml.sax.saxutils import escape
 
 import aiohttp
 
-from .exceptions import OpusApiError, OpusConnectionError
+from .exceptions import OpusApiError, OpusConnectionError, OpusCorruptResponseError, OpusError
 
 STATUS_PATH = "/data/static.xml"
 CHANGES_PATH = "/data/changes.xml"
@@ -189,11 +190,15 @@ class EzrClient:
         port: int = 80,
         session: aiohttp.ClientSession | None = None,
         timeout: float = 10.0,
+        read_attempts: int = 3,
+        retry_delay: float = 0.5,
     ) -> None:
         self._base_url = f"http://{host}:{port}"
         self._session = session
         self._owns_session = session is None
         self._timeout = aiohttp.ClientTimeout(total=timeout)
+        self._read_attempts = max(1, read_attempts)
+        self._retry_delay = retry_delay
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -216,14 +221,40 @@ class EzrClient:
                 if resp.status >= 400:
                     raise OpusApiError(resp.status, text)
                 return text
+        except UnicodeDecodeError as e:
+            raise OpusCorruptResponseError(f"Undecodable controller response: {e}") from e
+        except aiohttp.ClientPayloadError as e:
+            raise OpusCorruptResponseError(f"Incomplete controller response: {e}") from e
         except aiohttp.ClientError as e:
             raise OpusConnectionError(str(e)) from e
         except TimeoutError as e:
             raise OpusConnectionError("Timeout talking to controller") from e
 
     async def get_status(self) -> EzrStatus:
-        """Read the full controller state."""
-        return EzrStatus.from_xml(await self._request("GET", STATUS_PATH))
+        """Read the full controller state.
+
+        The controller now and then sends a corrupt body (bytes that are not
+        UTF-8, a truncated payload, or XML that no longer parses). Reading is
+        idempotent, so those cases are retried; connection errors and HTTP
+        errors are not.
+        """
+        last: OpusError | None = None
+        for attempt in range(self._read_attempts):
+            if attempt:
+                await asyncio.sleep(self._retry_delay)
+            try:
+                text = await self._request("GET", STATUS_PATH)
+            except OpusCorruptResponseError as e:
+                last = e
+                continue
+            try:
+                return EzrStatus.from_xml(text)
+            except OpusApiError as e:
+                if not isinstance(e.__cause__, ET.ParseError):
+                    raise
+                last = e
+        assert last is not None
+        raise last
 
     async def _send_changes(self, device_id: str, body: str) -> None:
         payload = (

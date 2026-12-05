@@ -11,7 +11,7 @@ from .models import (
     TelegramFunction,
 )
 from .auth import derive_admin_password, derive_config_password, parse_qr_code, QRCredentials
-from .exceptions import OpusError, OpusConnectionError, OpusAuthError, OpusApiError
+from .exceptions import OpusError, OpusConnectionError, OpusCorruptResponseError, OpusAuthError, OpusApiError
 
 __all__ = [
     "OpusClient", "OpusStream",
@@ -19,5 +19,5 @@ __all__ = [
     "Device", "DeviceConfiguration", "DeviceConfigurationParameter", "DeviceState",
     "Gateway", "Telegram", "TelegramFunction",
     "derive_admin_password", "derive_config_password", "parse_qr_code", "QRCredentials",
-    "OpusError", "OpusConnectionError", "OpusAuthError", "OpusApiError",
+    "OpusError", "OpusConnectionError", "OpusCorruptResponseError", "OpusAuthError", "OpusApiError",
 ]

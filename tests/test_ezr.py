@@ -212,3 +212,93 @@ async def test_set_emergency_heat_percent_validates_range(percent):
     with pytest.raises(ValueError):
         await client.set_emergency_heat_percent(percent, device_id="EZR0TEST1")
     await client.close()
+
+
+STATUS_URL = f"{BASE_URL}/data/static.xml"
+# Bytes that are not UTF-8, like the corrupt bodies the controller sometimes sends.
+CORRUPT_BODY = STATIC_XML.encode()[:300] + b"\xa0\xff\xfe" + STATIC_XML.encode()[300:]
+
+
+def _calls(m) -> int:
+    return sum(len(v) for k, v in m.requests.items() if k[0] == "GET")
+
+
+@pytest.mark.asyncio
+async def test_get_status_retries_undecodable_body():
+    client = EzrClient(HOST, retry_delay=0)
+    with aioresponses() as m:
+        m.get(STATUS_URL, body=CORRUPT_BODY, content_type="text/xml; charset=utf-8")
+        m.get(STATUS_URL, body=STATIC_XML, content_type="text/xml")
+        status = await client.get_status()
+        await client.close()
+        assert _calls(m) == 2
+
+    assert status.device_id == "EZR0TEST1"
+
+
+@pytest.mark.asyncio
+async def test_get_status_retries_incomplete_payload():
+    import aiohttp
+
+    client = EzrClient(HOST, retry_delay=0)
+    with aioresponses() as m:
+        m.get(STATUS_URL, exception=aiohttp.ClientPayloadError("Response payload is not completed"))
+        m.get(STATUS_URL, body=STATIC_XML, content_type="text/xml")
+        status = await client.get_status()
+        await client.close()
+
+    assert status.device_id == "EZR0TEST1"
+
+
+@pytest.mark.asyncio
+async def test_get_status_retries_unparsable_xml():
+    client = EzrClient(HOST, retry_delay=0)
+    with aioresponses() as m:
+        m.get(STATUS_URL, body=STATIC_XML[:500], content_type="text/xml")
+        m.get(STATUS_URL, body=STATIC_XML, content_type="text/xml")
+        status = await client.get_status()
+        await client.close()
+
+    assert status.device_id == "EZR0TEST1"
+
+
+@pytest.mark.asyncio
+async def test_get_status_gives_up_after_read_attempts():
+    from pyopus_smarthome import OpusCorruptResponseError
+
+    client = EzrClient(HOST, read_attempts=3, retry_delay=0)
+    with aioresponses() as m:
+        m.get(STATUS_URL, body=CORRUPT_BODY, content_type="text/xml; charset=utf-8", repeat=True)
+        with pytest.raises(OpusCorruptResponseError):
+            await client.get_status()
+        await client.close()
+        assert _calls(m) == 3
+
+
+@pytest.mark.asyncio
+async def test_get_status_does_not_retry_connection_or_http_errors():
+    import aiohttp
+
+    client = EzrClient(HOST, retry_delay=0)
+    with aioresponses() as m:
+        m.get(STATUS_URL, exception=aiohttp.ClientConnectionError("refused"), repeat=True)
+        with pytest.raises(OpusConnectionError):
+            await client.get_status()
+        assert _calls(m) == 1
+    with aioresponses() as m:
+        m.get(STATUS_URL, status=500, body="boom", repeat=True)
+        with pytest.raises(OpusApiError):
+            await client.get_status()
+        assert _calls(m) == 1
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_missing_device_element_is_not_retried():
+    client = EzrClient(HOST, retry_delay=0)
+    with aioresponses() as m:
+        m.get(STATUS_URL, body="<Devices></Devices>", content_type="text/xml", repeat=True)
+        with pytest.raises(OpusApiError):
+            await client.get_status()
+        assert _calls(m) == 1
+        await client.close()
